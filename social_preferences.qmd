@@ -1,0 +1,601 @@
+---
+title: "Distribution of Social Preferences (Using a Hierarchical Model in Stan)"
+author: "Suhishan Bhandari"
+date: "January 30, 2025"
+format:
+  html: 
+    code-fold: false
+    code-tools: true
+    # html-math-method: mathml
+toc: TRUE
+bibliography: references.bib
+---
+*Note: While the spillover effects of some knowledge gained is appreciated, most of my blog posts/writings are mainly for my own purposes of understanding. Writing allows me to clarify my thoughts and makes my understanding open to critique and feedback. If incidentally this helps the reader, then I am more than happy. Overall, please take the facts and thoughts presented here as a learning process and not authoritative (although I do try to be as thorough and correct as possible).*
+
+# Introduction
+[ ] Background with the hopes of showcasing the estimand in question.
+I've always been fascinated by people's tendency to cooperate. While this question spans different fields ranging from philosophy and sociology to biology and anthropology, given some of Economics' infamous assumptions regarding people's selfishness/self-preference, Behavioural Economics is one of the domains where people try and ascertain and how and why we have 'other-regarding' preferences. One of these *other-regarding preference* is inequity aversion: people's tendency to prefer fairer outcomes and resist inequality.
+
+I have been interested in the nebula that is Behavioral Economics for quite a long time. I wanted to learn how people answer questions in this field and this blog post is my attempt to both replicate and understand one of James Bland's Chapters (Chapter 6) from his book Structural Bayesian Techniques for Experimental and Behavioural Economics.[^1](https://jamesblandecon.github.io/StructuralBayesianTechniques/preface.html)
+
+The goals/outline of this blog post is as follow:
+
+1. Understand a simple @fehr_and_schmidt_1999 Inequality Aversion Model.
+2. Use data from the dictator games in @bruhin2019many to estimate the parameters from the model.
+3. Interpret the results and make inferences regarding inequality aversion.
+
+```{r}
+#| warning: false
+#| message: false
+library(tidyverse)
+library(cmdstanr); library(posterior); library(bayesplot)
+library(rethinking)
+library(MASS)
+library(DT)
+
+# Data:
+d1 <- read.csv("data/BFS2019_choices_exp1.csv") %>% 
+  mutate(experiment = 1)
+
+d2 <- read.csv("data/BFS2019_choices_exp2.csv") %>% 
+  mutate(experiment = 2)
+
+D <- rbind(d1, d2) %>% 
+  filter(dg == 1) %>% # Only the dictator game
+  mutate(
+    self_alloc = ifelse(choice_x == 1, self_x, self_y),
+    other_alloc = ifelse(choice_x == 1, other_x, other_y)
+  )
+
+d <- D %>% filter(sid == 102010050706) # Only the first guy.
+
+
+```
+
+## Description of the game:
+
+[ ] Small description of the dictator game and small peek at the data.
+
+In a [dictator game](https://en.wikipedia.org/wiki/Dictator_game), when presented with a budget, a player decides how much to keep for herself and how much to send to another player. The dictator game in @bruhin2019many involves two sets of allocations $X = {\pi_{x}^{A}, \pi_{x}^{B}}$ and $Y ={\pi_{y}^{A}, \pi_{y}^{B}}$. Player A has to choose the other person's payoff by choosing one of these two allocations $X$ or $Y$. In the experiment, 178 participants choose these allocations in 78 dictator games. Some examples of the payoff scenarios and the overall pay-off picture is given below:
+
+```{r}
+#| label: Examples of the payoff scenarios.
+head(d[5:8])
+
+rbind(
+  tibble(A = d$self_x, B= d$other_x, type = "X"),
+  tibble(A = d$self_y, B = d$other_y, type = "Y")
+) %>% mutate(
+  round = rep(seq(1, 78), 2)
+) %>% ggplot(aes(x = A, y = B))+
+  geom_point(shape = 1, size = 2)+
+  geom_line(aes(group = round))+
+  geom_abline(intercept = 0, slope = 1, linetype = 2)+
+  labs(x = "Payoff for A", y = "Payoff for B")+
+  theme_classic()
+
+```
+
+Every point represents an allocation(X or Y) and lines connecting them represents one pair of allocations (out of 78) presented to the participant. A player is to decide which one these allocations (which 1 point of 2 points in a line) she is going to chose. The slope of these lines represent A's cost of altering B's payoff. For e.g. for the payoff set $X = {940, 150}$ and $Y = {800, 510}$, A is always going to get more than B, but if A decides to choose Y, then while losing $140$ herself, she can increase the other person's earnings by $(510-150) = 360$ i.e. being kind is cheaper here. Similarly, one can deduce many such combinations that yield different prices for being kind. The authors have also distributed the payoff distributions into three neat categories (as shown by 3 circular figures) where on the upper-left, A always gets less than B, lower-right : A always gets more than B, and the middle one being ambiguous. 
+
+# Going from the game to the model.
+
+The inequity aversion model from @fehr_and_schmidt_1999 for two people is:
+
+$$
+U_{A}(\pi_{A}, \pi_{B}; \alpha, \beta) = \pi_A - \alpha\cdot max(\pi_{A} - \pi_{B}, 0) - \beta \cdot max(\pi_{B} - \pi_{A}, 0)
+$$
+
+where, $U_{A}$ is person A's utility and $\alpha$ and $\beta$ are the parameters we wish to estimate. The signs of these parameters provide us with useful inference regarding the player's other-regarding preferences. We can think of four scenarios:
+
+1. $\alpha >0$ and $\beta > 0$ : I prefer equality. My utility decreases when allocations are unequal (It doesnot matter if I have more than them or they have more than me)
+2. $\alpha <0$ and $\beta > 0$: My utility actually *increases* when someone else's payoff is more and decreases when my payoff is higher. 
+3. $\alpha >0$ and $\beta < 0$: My utility decreases when others' payoff is higher and I quite like it when my payoff is higher than them.
+4. $\alpha <0$ and $\beta < 0$: I love inequality. The more discrepancy there is in allocation (whether my payoff is higher or lower) I feel better off. 
+
+# Probabilistic Model.
+
+The inequality aversion model shown above is a deterministic and structural model. We want to have a probabilistic model. The nature and the structure of the experiment provides us with some guidance with regards to the probabilistic model one would like to specify. Given that each person is given two choices, and they choose one of the two, a logistic choice model may be a good fit. We'll be estimating the probability that person A chose allocation X, which is a function of the difference in the utility provided by allocations X and Y i.e. $Pr(\text{Choose X}) = f(U_X - U_Y)$. In a logistic choice model, this can be mathematically represented as:
+
+$$
+\begin{align}
+X \sim \text{Bernoulli}(p_i) \\
+logit(p_i) = \lambda_i \cdot [U_x(\pi_{A}, \pi_{B}; \alpha, \beta) - U_y(\pi_{A}, \pi_{B}; \alpha, \beta)]
+\end{align}
+$$
+
+[ ] Write about the scale parameter after learning about it. 
+
+
+# Model for one person.
+
+Before we estimate the parameters for all 178 of the participants, let's see if the model works by estimating these parameters for one participant. We filtered the data for one participant earlier as shown.
+```{r}
+d <- D %>% filter(sid == 102010050706) # Only the first guy.
+```
+
+The Stan Code is shown below:
+
+``` stan
+data {
+    int<lower=0> n;
+    vector[n] self_x;
+    vector[n] self_y;
+    vector[n] other_x;
+    vector[n] other_y;
+    array[n] int<lower=0> choice_x;
+
+}
+
+transformed data {
+    vector[n] dX;
+    vector[n] dY;
+    vector[n] aX;
+    vector[n] aY;
+
+    dX = fmax(0,other_x - self_x) ; //  Disadvantage in the X choice.
+    dY = fmax(0,other_y - self_y); // Disadvantage to me in the Y choice.
+
+    aX = fmax(0,self_x - other_x); // Advantage to me in the X choice.
+    aY = fmax(0,self_y - other_y); // Advantage to me in the Y choice.
+}
+
+parameters {
+    real<lower=0> lambda;
+    real alpha;
+    real beta;
+}
+
+model {
+    // Priors.
+    alpha ~ normal(0, 0.5); // 90% probability withiin -1 and 1.
+    beta ~ normal(0, 0.5); 
+    lambda ~ lognormal(-5.6, 2.11); // Most of the prior mass lies between 0 and 0.1;
+
+    vector[n] Ux; // Utility calculation for choice X
+    vector[n] Uy; // Utility calculation for choice Y.
+
+    Ux = self_x - alpha * dX - beta * aX;
+    Uy = self_y - alpha * dY - beta * aY;
+
+    choice_x ~ bernoulli_logit(lambda * (Ux - Uy));
+
+}
+```
+
+The code is straighforward if you are familiar with stan. The priors for $\alpha$ and $\beta$ are quite wide, with almost 96 percent of the probability falling between -1 and 1. With regards to $\lambda$, almost all of the probability mass falls between $0.01$ and $0.1$. For more on the decision regarding these priors please refer to the [James' Book Chapter 5](https://jamesblandecon.github.io/StructuralBayesianTechniques/representative-agent-and-participant-specific-models.html#participant-specific-models).
+
+
+Fit the model:
+```{r}
+#| warning: false
+#| message: false
+dlist <- list(
+  n = nrow(d),
+  self_x = d$self_x, self_y = d$self_y,
+  other_x = d$other_x, other_y = d$other_y,
+  choice_x = d$choice_x
+)
+
+# Run the model;
+
+m1 <- cmdstan_model("stan/ch5_allocation_1.stan")
+m1Fit <- m1$sample(
+  data = dlist, chains = 4, parallel_chains = 4, refresh = 500
+)
+
+```
+
+### The Posterior:
+
+Here's the point summary:
+
+```{r}
+m1Fit$summary()
+```
+
+While the mean for the posterior of both $\alpha$ and $\beta$ are positive, it is highly uncertain because the standard deviations are huge. Let's look at the joint posterior distribution of $\alpha$ and $\beta$.
+
+```{r}
+post1 <- m1Fit$draws(
+  variables = c('alpha', 'beta'),
+  format = "df"
+)
+
+post1 %>% 
+  sample_n(1000) %>% 
+  ggplot(aes(x = alpha, y = beta))+
+  geom_point()+
+  geom_hline(yintercept = 0, linetype = 2)+
+  geom_vline(xintercept = 0, linetype = 2)+
+  xlab(expression(mu))+
+  ylab(expression(beta))+
+  theme_classic()
+```
+
+The posterior for $\alpha$ and $\beta$ parameters are all over the place. 
+
+# What exactly is the scale parameter $\lambda$?
+
+Utility is latent and the observed utility that we have calculated from the structural model above does not capture true utility. From @Train_2003, 
+
+$$
+U = V + \epsilon
+$$
+
+i.e. Latent Utility = Observed Utility + error. In our model, the observed utility is given by inequity aversion model and the latent utility is unknown. The inequity aversion model is a deterministic model and the deterministic model assumes that observed utility = latent utility. $\lambda$ comes in to turn this into a probabilistic model, whereby if one assumes that errors are Gumbel distributed iid, then $\lambda$ is inversely proportional to the error variance i.e. the larger the lambda, the lower the error variance and the more the model is sure of turning determinism into probability.
+ 
+An example will clarify this better. Suppose the difference between Utility for allocation X and Utility for allocation Y for four rounds are as follows:
+
+```{r}
+U <- tibble(
+  U_diff = c(50, 25, 5, 1, 0,-1, -5, -25, -50)
+)
+```
+
+If the model is completely deterministic i.e. the probability of choosing X is completely reliant on this observed utility then:
+
+```{r}
+U <- U %>%mutate(
+  choose_x = inv_logit(U_diff) %>% round(3)
+) 
+U
+```
+
+Difference in utility between X and Y here is almost completely deterministic for large values of `U_diff`; if `U_diff` is positive choose X and if negative Choose Y (even for utility differences of 5, without $\lambda$, the model will be certain that the participant will choose X). Given that the experiment has allocations ranging from $100$ to $1000$, sometimes differences can be quite large and we must allow our model to have some degree of uncertainity regarding `choose_x`. Here is the example with $/lambda$ baked in:
+
+```{r}
+U <- U %>% mutate(
+  log_lambda = rnorm(9, -5, 2),
+  lambda = exp(log_lambda),
+  choose_x_l = inv_logit(
+    lambda * U_diff 
+  ) %>% round(3)
+)
+
+U
+```
+
+We can now see that the probability that a respondent chooses X, while influenced by utility differences also contains information about error and uncertainity; given $\lambda$'s magnitude, the degree to which `U_diff` affects choice probability is varied. We see less of extreme probabilities. Note that we don't need to provide the model with $\lambda$ parameters for each respondent and that the scale parameter is also estimated by the model for each participant, depending upon the congruity between their `U_diff` and choices towards X.
+
+# Generative Model:
+
+Will our model be capable of spitting out the true values of $\alpha$, $\beta$ and $\lambda$ parameters i.e. will the model even do its intended job? To answer this question and for clarity (as well as peace of mind) I like to simulate a generative model with true values of the parameters that the model that I write estimates. Our estimand here is to see the distribution of $\alpha$ and $\beta$ parameters and therefore the degree of other-regarding preferences of people in the experiment. Here are the some of the criterions that I use to generate simulated data which we are going to later estimate.
+
+1. $\alpha$, $\beta$, and $log(\lambda)$ for every person in our sample comes from some population distribution $P$, with mean vector $\mu$ and covariance matrix $\sum$.
+2. $\alpha$ and $\beta$ are negatively correlated in the population distribution i.e. we'd expect people with higher $\beta$ values to have lower $\alpha$ values and vice versa. $log(\lambda)$ is uncorrelated with $\alpha$ and $\beta$.
+3. The prior for $\alpha$ and $\beta$ lie between $-1$ and $1$. The prior for $\lambda$ is positive. 
+
+```{r}
+#| label: Generative Model.
+#| eval: false
+set.seed(42)
+N = 50
+MU <- c(0, 0, -5) # means for alpha, beta and log(lambda)
+SIGMA <- c(0.45, 0.45, -2) # sd deviation for alpha, beta, log(lambda)
+
+# alpha and beta are negatively correlated but not prior relationship
+# of both with log(lambda)
+RHO <- matrix(
+  c(1, -0.6, 0, -0.6, 1, 0, 0, 0, 1) , nrow = 3
+)
+
+COV <- diag(SIGMA) %*% RHO %*% diag(SIGMA)
+THETA <- mvrnorm(n = N, MU, COV)
+saveRDS(THETA, file = "data/THETA.rds")
+
+
+```
+
+```{r}
+THETA <- readRDS("data/THETA.rds")
+plot(THETA[,1], THETA[,2], xlab = "Alpha", ylab = "Beta")
+abline(h = 0, lty = 2)
+abline(v = 0, lty = 2)
+
+range(exp(THETA[,3])) %>% round(3)
+
+```
+
+With $\alpha$ and $\beta$, we now need to calculate the probabilities that a person chooses allocation X in each of the 78 allocations for all 30 simulated participants.
+
+```{r}
+#| label: Function to calculate choose X vector
+calc_choose_x<- function(alpha, beta, log_lambda, df) {
+  df$Ux = with(df, self_x - alpha * dX - beta * aX)
+  df$Uy = with(df, self_y - alpha * dY - beta * aY)
+  df$U_diff = with(df, Ux - Uy)
+  df <- df %>% rowwise() %>% mutate(
+    choice_x = rbinom(1 , size = 1, p = inv_logit(
+    exp(log_lambda) * (U_diff)
+  ))
+  )
+
+  return (
+    df
+  )
+}
+
+```
+
+```{r}
+#| label: Calculate choose X vector for all 30 participants.
+N = 50
+sim <- data.frame()
+sim<- d[5:8] # Extract allocations
+sim <- sim %>% 
+  rowwise() %>% mutate(
+  dX = max(c(0,other_x-self_x)),
+  dY = max(c(0,other_y-self_y)),
+  aX = max(c(0,self_x-other_x)),
+  aY = max(c(0,self_y-other_y)))
+
+THETA_LIST <- list(
+  alpha = THETA[,1], beta = THETA[,2], log_lambda = THETA[, 3]
+)
+
+simdf <- pmap_df(THETA_LIST, calc_choose_x, sim)
+simdf$id <- rep(seq(1, N, by = 1), each = 78)
+
+head(simdf)
+
+```
+
+With data in our hands, now we can write a stan model and try and get back our parameters. Here's the stan model:
+
+``` stan
+data {
+    int<lower=0> n;
+    int<lower=0> np;
+    vector[n] self_x;
+    vector[n] self_y;
+    vector[n] other_x;
+    vector[n] other_y;
+    array[n] int<lower=0> id;
+    array[n] int<lower=0> choice_x;
+    
+
+}
+
+transformed data {
+    vector[n] dX;
+    vector[n] dY;
+    vector[n] aX;
+    vector[n] aY;
+
+    dX = fmax(0,other_x - self_x) ; //  Disadvantage in the X choice.
+    dY = fmax(0,other_y - self_y); // Disadvantage to me in the Y choice.
+
+    aX = fmax(0,self_x - other_x); // Advantage to me in the X choice.
+    aY = fmax(0,self_y - other_y); // Advantage to me in the Y choice.
+}
+
+parameters {
+    vector[3] mu_feat;
+    vector<lower=0>[3] sigmas;
+    matrix[3, np] z_feat;
+    cholesky_factor_corr[3] L_Rho_feat;
+}
+
+transformed parameters {
+    matrix[np, 3] v; // the standard deviation and covariance part of standardization
+    vector[np] alpha;
+    vector[np] beta;
+    vector[np] lambda;
+    v = (diag_pre_multiply(sigmas, L_Rho_feat) * z_feat)';
+
+    alpha = mu_feat[1] + v[, 1];
+    beta = mu_feat[2] + v[, 2];
+    lambda = exp(mu_feat[3] + v[, 3]);
+
+}
+
+model {
+    mu_feat[1:2] ~ normal(0, 0.45);
+    mu_feat[3] ~ normal(-5.6, 2.11);
+    to_vector(z_feat) ~ normal(0, 1);
+    sigmas ~ exponential(2); // mean of 0.5
+    L_Rho_feat ~ lkj_corr_cholesky(2);
+
+    vector[n] Ux; // Utility calculation for choice X
+    vector[n] Uy; // Utility calculation for choice Y.
+
+    Ux = self_x - alpha[id] .* dX - beta[id] .* aX;
+    Uy = self_y - alpha[id] .* dY - beta[id] .* aY;
+
+    choice_x ~ bernoulli_logit(lambda[id] .* (Ux - Uy));
+    
+
+}
+
+generated quantities {
+   matrix[3, 3] Rho_feat;
+   Rho_feat = multiply_lower_tri_self_transpose(L_Rho_feat);
+}
+
+```
+
+
+The model is hierarchical where every person, given that he/she is involved in 78 allocation games, represents one level of hierarchy. Therefore, the model will give us both individual specific $\alpha$ and $\beta$ as well as estimate for the mean and standard deviation for the population of these parameters. As with the generative model, all three parameters are allowed to covary and we get the estimates for their correlation. The stan code is Cholesky Factorized for efficiency and speed. Let's see if it does the job.
+
+```{r}
+#| message: false
+#| warning: false
+#| eval: false
+dlist_sim <- with(simdf, list(
+  n = nrow(simdf),
+  np = length(unique(id)), 
+  self_x = self_x, other_x = other_x,
+  self_y = self_y, other_y = other_y,
+  choice_x = choice_x, id = id
+))
+
+m2 <- cmdstan_model("stan/ch5_allocation_2.stan")
+m2simFit <- m2$sample(
+  chains = 4, parallel_chains = 4, refresh = 100, iter_warmup = 3000, iter_sampling = 2000,
+  data = dlist_sim
+)
+
+m2simFit$save_object('stan/m2simFit.Rds')
+
+```
+
+
+### Posterior Predictive Check.
+
+```{r}
+m2simFit <- readRDS("stan/m2simFit.Rds")
+
+m2draws_abl <- m2simFit$draws(c('alpha', 'beta', 'lambda'), format = 'df')
+means_sim <- summarize_draws(m2draws_abl, mean)
+
+colnames(THETA) <- c("alpha", 'beta', 'log_lambda')
+plot_df <- tibble(
+  alpha = means_sim$mean[1:50], 
+  beta = means_sim$mean[51:100],
+  log_lambda = log(means_sim$mean[101:150]),
+) %>% rbind(THETA) %>% 
+  mutate(
+    Model = rep(c("Estimated","True"), each = 50),
+    id = rep(seq(1, 50, 1), 2)
+  )
+
+plot_df %>% 
+  ggplot(aes(x = alpha, y = beta))+
+  geom_point(aes(color = Model), size = 2)+
+  theme_bw()
+
+```
+
+The model is able to spit back our true parameters but with some shrinkage. (I am aware that parameters shrink when going from a no-pooling model to a hierarchical model but I am quite not so sure if hierarchical model also itself shrinks true estimates.) Parameters have shrunk towards hierarchical means of $\alpha$ and $\beta$ as well on a slope that represents the correlation between $\alpha$ and $\beta$.
+
+Summary for hierarchical means.
+```{r}
+m2simFit$summary('mu_feat')
+m2simFit$summary('Rho_feat')
+```
+
+As we can see, our model is indeed able to identify both the distribution of true $\alpha$, $\beta$ and $log(\lambda)$ as well their correlation. Now we can fit this model to the real data.
+
+
+# Model for 78 people.
+
+Now that we have the generative model, it is a non-trivial step to fitting the model for the real data; we just change the data used by stan. We have 174 people not 50 but everything else functions the same. 
+
+
+Collect Data and Fit the Model:
+```{r}
+#| eval: false
+
+ids <- unique(D$sid)
+D$id <- sapply(1:nrow(D), function(g) which(ids == D$sid[g])) # ID for each participant
+
+
+dlist_2 <- list(
+  n = nrow(D),
+  np = length(unique(D$id)), # no. of participants = 174.
+  self_x = D$self_x, self_y = D$self_y,
+  other_x = D$other_x, other_y = D$other_y,
+  choice_x = D$choice_x,
+  id = D$id
+)
+
+# Correlated Hierarchical Model.
+
+m2 <- cmdstan_model("stan/ch5_allocation_2.stan")
+m2Fit <- m2$sample(
+ data = dlist_2, chains = 4, parallel_chains = 4, refresh = 100
+)
+
+m2Fit$save_object('stan/m2Fit.Rds')
+```
+
+### Posterior Summary
+```{r}
+m2Fit <- readRDS('stan/m2Fit.Rds')
+
+m2draws <- m2Fit$draws(c('alpha', 'beta', 'lambda'), format = 'df')
+means <- summarize_draws(m2draws, mean, ~quantile(.x, probs = c(0.025, 0.975)))
+
+annotate <- tibble(
+  x = c(-0.2, -0.2, 0.3, 0.1),
+  y = c(-0.1, 0.1, 0.4, -0.2),
+  labels = c("Inequality Loving", "Altruistic", "Inequality Averse", "Self-serving")
+)
+
+plot_ab <- tibble(
+  alpha = means$mean[1:174],
+  beta = means$mean[175:348],
+  lambda = means$mean[349:522]
+) %>% ggplot(aes(x = alpha, y = beta))+
+  geom_point(aes(color = lambda), size = 2)+
+  geom_hline(yintercept = 0, linetype = 2)+
+  geom_vline(xintercept = 0, linetype = 2)+
+  geom_text(data = annotate, aes(
+    label = labels, x = x, y = y
+  ))+
+  xlab(expression(alpha))+
+  ylab(expression(beta))+
+  labs(title = "Distribution of alpha and beta parameters for all 174 individuals.")+
+  scale_color_continuous(
+    palette = c("#280905", "#740A03", "#C3110C", "#E6501B")
+  )+
+   theme_bw() +
+  theme(panel.grid = element_blank())
+
+
+plot_ab
+```
+
+The plot above reflects the posterior distribution(means) for $\alpha$ and $\beta$ parameters for all of our 174 participants. While there is considerable heterogeniety regarding the signs of $\alpha$ and $\beta$, we see almost no points in the `inequality loving` quadrant. Most estimates are concentrated in the two upper quadrants of either `Altruistic` or `Inequity Averse`. This, to me, is a fantastic finding, but alas, for individual participants, the variances are relatively high and we cannot be certain of their position in one of these quadrants:
+
+```{r}
+errorbar_df <- summarize_draws(m2draws, mean, ~quantile(.x, prob = c(0.935, 0.065)))
+errorbar_df[1:348,] %>% 
+  rename(uc = `93.5%`, lc = `6.5%`) %>% 
+  mutate(
+    id = rep(seq(1, 174, 1),2),
+    param = rep(c('Alpha', 'Beta'), each = 174)
+  ) %>% 
+  ggplot(aes(y = id))+
+  geom_errorbar(aes(x = mean, xmin = lc, xmax = uc), orientation = 'y', linewidth = 0.5)+
+  geom_vline(xintercept = 0, linetype = 2)+
+  facet_wrap(~param)+
+  theme_bw()
+```
+
+While there is considerable uncertainity in most participants $\alpha$ : the payoff weight to other's advantage, $\beta$ parameters are more certain in their sign; $\beta$ for most participants is positive, which means participants choose allocations in a way that shows that higher payoff to themselves actually decreases their utility. This is also visible from the hierarchical population means of $\alpha$ and $\beta$.
+
+```{r}
+tibble(
+  Prior = rnorm(4e3, 0, 0.45),
+  Alpha = as.double(m2Fit$draws('mu_feat[1]')),
+  Beta = as.double(m2Fit$draws('mu_feat[2]'))
+) %>% pivot_longer(everything()) %>% 
+  rename(Parameter = name) %>% 
+  ggplot(aes(x = value))+
+  geom_density(aes(color = Parameter))+
+  xlim(-0.45, 0.45)+
+  theme_bw()
+
+```
+
+$\alpha$ values are uncertain and hovering around 0 while the hierarchical mean for $\beta$ is positive with mean of around $0.22$.
+
+### Correlation Learned: Prior vs Posterior.
+
+Our model also provides us with estimates of the correlation between $\alpha$ and $\beta$. As reflected in the generative model, the two parameters are strongly negatively correlated. This has implications for our inference in each of the four quadrants of $\alpha$ and $\beta$ values. For example withing the altruistic quadrant of $\alpha <0$ and $\beta >0$, as $\alpha$ moves from stronger negative values of $-0.4$ to $-0.1$ or $0$, the model will predict that $\beta$ values will decrease from high positive values to lower positive values. In our context this means that as people assign less weight to the utility gained from somebody else's advantage (increasing negative $\alpha$), people assign more weight to their own advantages (decreasing positive $\beta$). This is plausible and it is a nice feature of our correlated hierarchical model that we are able to infer such estimands from the model. 
+```{r}
+tibble(
+  `Prior` = rethinking::rlkjcorr(4000, K = 3, eta = 2)[, 1, 2], 
+  `Posterior` = m2Fit$draws('Rho_feat', format = 'df')[,4] %>% pull()
+) %>% pivot_longer(everything()) %>% 
+  ggplot(aes(x = value))+
+  geom_density(aes(linetype = name))+
+  theme_bw()
+
+```
+
+
+# Conclusion
+

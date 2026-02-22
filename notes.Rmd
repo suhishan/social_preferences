@@ -1,0 +1,29 @@
+## Overall Picture.
+
+1. The main picture is that regarding **Heterogeneity of human's other regarding preferences**
+2. Also the **strength** of other regarding behaviours.
+3. Main finding : **Non-selfish preferences** are the rules rather than **exception**
+
+
+The authors classify people's other regarding preferences into intermediate level distinct types.
+They argue that classification into types is best able to at once 
+    a. Be Inclusive of all relevant information in the data.
+    b. Make better out of sample predictions.
+**Important**: They are not able to classify a purely selfish type.
+
+This paper uses a structural model, tries to *parsimoniously* classify people to preference types, and does both social preferences and as well as reciprocity preferences. 
+
+## Blog's Overall Picture.
+
+While the paper has some nice structural models, my goal here is simple replication and dsitribution of people into four different quadrants of inequality aversion.
+
+## Some papers for later:
+On Reciprocity:
+1. Charness and Rabin(2002)
+2. Bellemare et al. (2011).
+
+
+## Discrete Choice Models.
+
+[X] Read the Chapter on Discreet Choice Models.
+[X] Find out about the appropriate priors.
