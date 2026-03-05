@@ -13,10 +13,11 @@ bibliography: references.bib
 *Note: While the spillover effects of some knowledge gained is appreciated, most of my blog posts/writings are mainly for my own purposes of understanding. Writing allows me to clarify my thoughts and makes my understanding open to critique and feedback. If incidentally this helps the reader, then I am more than happy. Overall, please take the facts and thoughts presented here as a learning process and not authoritative (although I do try to be as thorough and correct as possible).*
 
 # Introduction
-[ ] Background with the hopes of showcasing the estimand in question.
 I've always been fascinated by people's tendency to cooperate. While this question spans different fields ranging from philosophy and sociology to biology and anthropology, given some of Economics' infamous assumptions regarding people's selfishness/self-preference, Behavioural Economics is one of the domains where people try and ascertain and how and why we have 'other-regarding' preferences. One of these *other-regarding preference* is inequity aversion: people's tendency to prefer fairer outcomes and resist inequality.
 
-I have been interested in the nebula that is Behavioral Economics for quite a long time. I wanted to learn how people answer questions in this field and this blog post is my attempt to both replicate and understand one of James Bland's Chapters (Chapter 6) from his book Structural Bayesian Techniques for Experimental and Behavioural Economics.[^1](https://jamesblandecon.github.io/StructuralBayesianTechniques/preface.html)
+I have been interested in the nebula that is Behavioral Economics for quite a long time. I wanted to learn how people answer questions in this field and this blog post is my attempt to both replicate and understand one of James Bland's Chapters (Chapter 6) from his book Structural Bayesian Techniques for Experimental and Behavioural Economics[^1].
+
+[^1]:(https://jamesblandecon.github.io/StructuralBayesianTechniques/preface.html)
 
 The goals/outline of this blog post is as follow:
 
@@ -54,9 +55,8 @@ d <- D %>% filter(sid == 102010050706) # Only the first guy.
 
 ## Description of the game:
 
-[ ] Small description of the dictator game and small peek at the data.
 
-In a [dictator game](https://en.wikipedia.org/wiki/Dictator_game), when presented with a budget, a player decides how much to keep for herself and how much to send to another player. The dictator game in @bruhin2019many involves two sets of allocations $X = {\pi_{x}^{A}, \pi_{x}^{B}}$ and $Y ={\pi_{y}^{A}, \pi_{y}^{B}}$. Player A has to choose the other person's payoff by choosing one of these two allocations $X$ or $Y$. In the experiment, 178 participants choose these allocations in 78 dictator games. Some examples of the payoff scenarios and the overall pay-off picture is given below:
+In a [dictator game](https://en.wikipedia.org/wiki/Dictator_game), when presented with a budget, a player decides how much to keep for herself and how much to send to another player. The dictator game in @bruhin2019many involves two sets of allocations $X = (\pi_{x}^{A}, \pi_{x}^{B})$ and $Y =(\pi_{y}^{A}, \pi_{y}^{B})$. Player A has to choose the other person's payoff by choosing one of these two allocations $X$ or $Y$. In the experiment, 178 participants choose these allocations in 78 dictator games. Some examples of the payoff scenarios and the overall pay-off picture is given below:
 
 ```{r}
 #| label: Examples of the payoff scenarios.
@@ -103,9 +103,6 @@ X \sim \text{Bernoulli}(p_i) \\
 logit(p_i) = \lambda_i \cdot [U_x(\pi_{A}, \pi_{B}; \alpha, \beta) - U_y(\pi_{A}, \pi_{B}; \alpha, \beta)]
 \end{align}
 $$
-
-[ ] Write about the scale parameter after learning about it. 
-
 
 # Model for one person.
 
@@ -208,7 +205,7 @@ post1 %>%
   geom_point()+
   geom_hline(yintercept = 0, linetype = 2)+
   geom_vline(xintercept = 0, linetype = 2)+
-  xlab(expression(mu))+
+  xlab(expression(alpha))+
   ylab(expression(beta))+
   theme_classic()
 ```
@@ -560,6 +557,7 @@ errorbar_df[1:348,] %>%
   ggplot(aes(y = id))+
   geom_errorbar(aes(x = mean, xmin = lc, xmax = uc), orientation = 'y', linewidth = 0.5)+
   geom_vline(xintercept = 0, linetype = 2)+
+  xlab("")+
   facet_wrap(~param)+
   theme_bw()
 ```
@@ -597,5 +595,4 @@ tibble(
 ```
 
 
-# Conclusion
 
